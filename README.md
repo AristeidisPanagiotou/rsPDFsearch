@@ -62,8 +62,10 @@ naming; the copies in the local Cargo registry are patched for MinGW:
   static archive misnamed `libleptonica-1.87.0.dll`.
 - Run `cargo clean -p tesseract-rs` after touching these files so the
   `build.rs` recompiles from the patched source.
-- MinGW runtime DLLs (`libstdc++-6.dll`, `libwinpthread-1.dll`) must be
-  on PATH (`mingw64\bin`) at build and run time.
+- The MinGW toolchain (`mingw64\bin`) must be on PATH at **build** time.
+  At run time the GCC runtime DLLs (`libstdc++-6.dll`, `libwinpthread-1.dll`,
+  `libgcc_s_seh-1.dll`) are bundled next to the executable by `build.rs` /
+  `refresh_dist.ps1` — no PATH dependency remains.
 
 ### OCR runtime notes
 
@@ -159,5 +161,13 @@ and known limitations.
 
 ## License
 
-Code: MIT OR Apache-2.0. **The Jina reranker model is CC-BY-NC-4.0**
-(non-commercial; research/internal use only). The bge-m3 model is MIT.
+Code is dual-licensed under [MIT](LICENSE-MIT) OR
+[Apache-2.0](LICENSE-APACHE), at your option.
+
+Bundled models carry their own licenses and are **not** covered by the code license:
+
+- `bge-m3-int8` — MIT
+- `jina-reranker-v2-int8` — CC-BY-NC-4.0 (non-commercial; research/internal use only)
+
+Third-party components (e.g. `third_party/sqlite-vec`, Tesseract/Leptonica,
+ONNX Runtime, pdfium) retain their respective licenses.
