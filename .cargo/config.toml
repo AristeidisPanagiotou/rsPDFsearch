@@ -1,0 +1,5 @@
+# Force the tesseract-rs build to embed the languages this app routes to
+# (see src/ocr.rs route_language): Greek, English, and OSD. The upstream
+# default is eng,tur only — without this, OCR silently skips Greek pages.
+[env]
+TESSERACT_EMBED_LANGUAGES = "ell,eng,osd"

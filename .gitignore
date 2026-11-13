@@ -1,0 +1,22 @@
+# build artifacts
+/target/
+
+# distributable bundle — regenerate via refresh_dist.ps1
+/dist/
+
+# large downloaded model assets (see README)
+/models/
+
+# runtime state (created next to the executable)
+*.db
+*.db-wal
+*.db-shm
+*.log
+
+# e2e scratch logs
+e2e_rerank_run_*.log
+e2e_hotkey_run_*.log
+
+# coding-agent environment artifacts (not project source)
+.agents/
+skills-lock.json

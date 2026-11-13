@@ -1,0 +1,52 @@
+[
+  {
+    "id": 1,
+    "query": "How should I size a photovoltaic array for a rooftop installation?",
+    "target": "solar_pv_systems.pdf"
+  },
+  {
+    "id": 2,
+    "query": "Lead-acid vs lithium-ion batteries for off-grid storage — which wins?",
+    "target": "solar_storage.pdf"
+  },
+  {
+    "id": 3,
+    "query": "How does Greek legislation promote net metering for households?",
+    "target": "el_ananeosi_energeia.pdf"
+  },
+  {
+    "id": 4,
+    "query": "Explain the trade-offs between full-text search indexes and vector embeddings",
+    "target": "db_fts_vs_knn.pdf"
+  },
+  {
+    "id": 5,
+    "query": "How does a B-tree balance, and what fan-out does it use?",
+    "target": "db_b_tree_notes.pdf"
+  },
+  {
+    "id": 6,
+    "query": "Πώς επηρεάζει η ποσότητα δεδομένων την επίδοση ενός ευρετηρίου;",
+    "target": "el_katatasi_vasis_dedomenon.pdf"
+  },
+  {
+    "id": 7,
+    "query": "What are the core principles of a zero trust security architecture?",
+    "target": "sec_zero_trust.pdf"
+  },
+  {
+    "id": 8,
+    "query": "Walk me through the steps of a TLS 1.3 handshake",
+    "target": "sec_tls_handshake.pdf"
+  },
+  {
+    "id": 9,
+    "query": "How do adaptive trial designs change sample size mid-study?",
+    "target": "stats_adaptive_trials.pdf"
+  },
+  {
+    "id": 10,
+    "query": "Θέλω να καταλάβω τι είναι ο έλεγχος log-rank στην επιβίωση.",
+    "target": "stats_survival_km.pdf"
+  }
+]
