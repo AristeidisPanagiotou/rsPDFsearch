@@ -20,3 +20,7 @@ e2e_hotkey_run_*.log
 # coding-agent environment artifacts (not project source)
 .agents/
 skills-lock.json
+
+# local secrets (GitHub PAT etc.)
+.env
+.env.*
