@@ -145,7 +145,46 @@ with the query, so it never degrades ordinary lexical matches.
 | `PDFSEARCH_RERANK_MODEL_DIR` | Jina reranker folder (default `models/jina-reranker-v2-int8`) |
 | `PDFSEARCH_DB` | SQLite database path (default `file_index.db` next to the executable) |
 | `PDFSEARCH_SHOW_ON_START` | `1` = open the popup visible on startup |
+| `PDFSEARCH_BACKEND` | force a GPU backend: `dx12` \| `warp` \| `gl` (auto-detected when unset) |
 | `ORT_DYLIB_PATH` | optional override for `onnxruntime.dll` |
+
+## GPU backends & the instant-close popup
+
+The popup is an eframe window rendered with wgpu (D3D12) or glow (OpenGL).
+It has no console, so if the GPU backend fails to initialize the process exits
+silently — the popup appears to "flash and close". Everything that happens is
+now recorded in `pdfsearch.log` next to the executable, and the watcher
+pre-probes the machine before each spawn.
+
+Diagnosis (run on the affected PC, in the `dist` folder):
+
+```
+pdfsearch.exe --probe          # what backends does this machine have?
+pdfsearch.exe --probe --verbose # adds per-step HRESULTs
+```
+
+Backend selection order (when `PDFSEARCH_BACKEND` is unset):
+
+1. D3D12 hardware (wgpu) — normal PCs/GPUs
+2. D3D12 WARP software rasterizer (wgpu fallback adapter) — VMs, RDP,
+   machines without a GPU driver
+3. OpenGL via glow — legacy driver stacks
+
+The hotkey watcher runs the same detection before spawning the monolith and
+passes its pick via `PDFSEARCH_BACKEND`; both are logged at monolith start.
+To force a backend yourself (e.g. on a Remote Desktop/VM session that fails
+DX12), set:
+
+```
+set PDFSEARCH_BACKEND=gl        # or: warp
+pdfsearch-hotkey.exe
+```
+
+If `--probe` shows `dx12 hardware: false` but `dx12 warp: true`, the machine
+has no DX12-capable GPU driver (typical over RDP); `warp` or `gl` will work.
+If all three report false, the UI cannot initialize on that machine without
+installing a GPU driver (or enabling the Microsoft Basic Display/WARP
+features).
 
 ## Tests & acceptance
 

@@ -16,7 +16,10 @@ $env:Path = "C:\Users\Aris_\.cargo\bin;" + $env:Path
 
 # --- rebuild release --------------------------------------------------------
 Write-Host "=== cargo build --release ===" -ForegroundColor Cyan
-cargo build --release
+# PS 5.1: native stderr becomes a terminating NativeCommandError under
+# $ErrorActionPreference='Stop' (even with 2>&1). Let cmd merge streams so
+# cargo's warnings are plain text; the exit code below still gates on failure.
+& cmd /c "cargo build --release 2>&1"
 if ($LASTEXITCODE -ne 0) { throw "release build failed" }
 
 $rel = Join-Path $here "target\release"

@@ -18,6 +18,7 @@ pub mod ort;
 pub mod pdf;
 pub mod picker;
 pub mod popup;
+pub mod probe;
 pub mod rerank;
 pub mod search;
 pub mod single_instance;

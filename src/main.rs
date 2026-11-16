@@ -13,20 +13,26 @@
 //!                             print top-K matches for a query; --rerank
 //!                             additionally reorders candidates with the Jina
 //!                             multilingual cross-encoder (slower, more accurate)
+//!   pdfsearch.exe --probe     print a GPU/system capability report and exit
+//!                             (diagnoses instant-close popups; no window)
 //!
 //! Environment:
 //!   PDFSEARCH_MODEL_DIR         path to bge-m3-int8 model folder
 //!   PDFSEARCH_DB                path to SQLite database file
 //!   PDFSEARCH_SHOW_ON_START     1 = open the popup visible on startup (set by
 //!                               the watcher when it spawns this process)
+//!   PDFSEARCH_BACKEND          dx12 | warp | gl — force a GPU backend (the
+//!                               watcher auto-selects one when unset)
+//!   PDFSEARCH_PROBE_SUMMARY    watcher-supplied probe summary (logged at
+//!                               monolith start so instant exits leave evidence)
 
 use std::path::PathBuf;
 
-use pdfsearch_rs::{config, encoder, indexer, ocr, popup, rerank, search, warn};
+use pdfsearch_rs::{config, encoder, indexer, ocr, popup, probe, rerank, search, warn};
 
 fn print_usage() {
     eprintln!(
-        "usage: pdfsearch [index <root> [--limit N] [--ocr auto|off|force] [--ocr-max-pages N] [--ocr-dpi N] | search \"<query>\" [--top K] [--rerank]]"
+        "usage: pdfsearch [index <root> [--limit N] [--ocr auto|off|force] [--ocr-max-pages N] [--ocr-dpi N] | search \"<query>\" [--top K] [--rerank] | --probe]"
     );
 }
 
@@ -200,18 +206,63 @@ fn cmd_search(args: &[String]) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// Install a panic hook that records panics in the unified session log
+/// (`pdfsearch.log`). The GUI binary has no console; without this a crash in
+/// any thread silently aborts the process (the “popup flashes and closes”
+/// symptom) and leaves zero evidence.
+fn install_panic_hook() {
+    std::panic::set_hook(Box::new(|info| {
+        let msg = format!("panic: {info}");
+        eprintln!("{msg}");
+        warn::append_error_log(&msg);
+    }));
+}
+
+/// `pdfsearch.exe --probe [--verbose]`: print what GPU backends the host
+/// supports, then exit. Runs no model loading and opens no window — safe on
+/// any machine. `--verbose` adds per-step HRESULT diagnostics.
+fn cmd_probe(args: &[String]) -> anyhow::Result<()> {
+    let verbose = args.iter().any(|a| a == "--verbose");
+    let (report, detail) = probe::detect_with_log();
+    print!("{}", probe::report_text(&report));
+    if verbose {
+        for line in &detail {
+            println!("  {line}");
+        }
+    }
+    match probe::recommended_backend(&report) {
+        Some(b) => println!("recommended backend: {}", b.as_str()),
+        None => println!("recommended backend: none (UI may need a GPU driver)"),
+    }
+    Ok(())
+}
+
 fn run_monolith() -> anyhow::Result<()> {
     // Unified session log: truncate + header once per monolith start.
     warn::init_session_log();
+    // Persist the watcher's pre-spawn probe and any backend override so the
+    // log tells the full story even when the GUI dies instantly.
+    if let Ok(summary) = std::env::var("PDFSEARCH_PROBE_SUMMARY") {
+        if !summary.is_empty() {
+            warn::append_error_log(&format!("watcher probe: {summary}"));
+        }
+    }
+    if let Ok(backend) = std::env::var("PDFSEARCH_BACKEND") {
+        if !backend.is_empty() {
+            warn::append_error_log(&format!("gpu: backend chosen by watcher/env: {backend}"));
+        }
+    }
     popup::run_popup()
 }
 
 fn main() -> anyhow::Result<()> {
+    install_panic_hook();
     let args: Vec<String> = std::env::args().skip(1).collect();
     match args.first().map(|s| s.as_str()) {
         None => run_monolith(),
         Some("index") => cmd_index(&args[1..]),
         Some("search") => cmd_search(&args[1..]),
+        Some("--probe") => cmd_probe(&args[1..]),
         Some("-h") | Some("--help") => {
             print_usage();
             Ok(())

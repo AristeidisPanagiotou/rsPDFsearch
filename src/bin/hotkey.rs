@@ -33,6 +33,19 @@ const ERROR_ALREADY_EXISTS: u32 = 183;
 const SYNCHRONIZE: u32 = 0x0010_0000;
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
+const LIB_D3D12: &str = "d3d12.dll";
+const LIB_OPENGL32: &str = "opengl32.dll";
+// Verified against the official DirectX-Headers `d3d12.h`
+// (`DEFINE_GUID(IID_ID3D12Device, 0x189819f1, 0x1db6, 0x4b57, 0xbe,
+//  0x54, 0x18, 0x21, 0x33, 0x9b, 0x85, 0xf7)`).
+const IID_ID3D12DEVICE: Guid = Guid {
+    data1: 0x1898_19f1,
+    data2: 0x1db6,
+    data3: 0x4b57,
+    data4: [0xbe, 0x54, 0x18, 0x21, 0x33, 0x9b, 0x85, 0xf7],
+};
+const D3D_FEATURE_LEVEL_11_0: u32 = 0xb000;
+
 const VK_CONTROL: u32 = 0x11;
 const VK_LCONTROL: u32 = 0xA2;
 const VK_RCONTROL: u32 = 0xA3;
@@ -54,6 +67,8 @@ type LRESULT = isize;
 type WPARAM = usize;
 type LPARAM = isize;
 type HOOKPROC = Option<unsafe extern "system" fn(i32, WPARAM, LPARAM) -> LRESULT>;
+type D3D12CreateDeviceFn =
+    unsafe extern "system" fn(*mut c_void, u32, *const Guid, *mut *mut c_void) -> i32;
 
 #[repr(C)]
 struct KBDLLHOOKSTRUCT {
@@ -62,6 +77,28 @@ struct KBDLLHOOKSTRUCT {
     flags: u32,
     time: u32,
     dw_extra_info: usize,
+}
+
+#[repr(C)]
+struct Guid {
+    data1: u32,
+    data2: u16,
+    data3: u16,
+    data4: [u8; 8],
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct MEMORYSTATUSEX {
+    dw_length: u32,
+    dw_memory_load: u32,
+    ull_total_phys: u64,
+    ull_avail_phys: u64,
+    ull_total_page_file: u64,
+    ull_avail_page_file: u64,
+    ull_total_virtual: u64,
+    ull_avail_virtual: u64,
+    ull_avail_extended_virtual: u64,
 }
 
 #[repr(C)]
@@ -114,6 +151,10 @@ unsafe extern "system" {
     fn SetEvent(h_event: *mut c_void) -> i32;
     fn CloseHandle(h_object: *mut c_void) -> i32;
     fn GetLastError() -> u32;
+    fn LoadLibraryW(lp_file_name: *const u16) -> HMODULE;
+    fn GetProcAddress(h_module: HMODULE, lp_proc_name: *const u8) -> *mut c_void;
+    fn FreeLibrary(h_module: HMODULE) -> i32;
+    fn GlobalMemoryStatusEx(lp_buffer: *mut MEMORYSTATUSEX) -> i32;
 }
 
 static MODS_DOWN: AtomicU8 = AtomicU8::new(0);
@@ -207,6 +248,67 @@ unsafe extern "system" fn ll_keyboard_proc(
     unsafe { CallNextHookEx(0, n_code, w_param, l_param) }
 }
 
+/// Detect the renderer family this machine can plausibly run, before the
+/// monolith (with its ~870 MB model load) is ever started. Returns
+/// `Some("dx12")` when a D3D12 device can be created (hardware or WARP),
+/// `Some("gl")` when only OpenGL is present, else `None`. The monolith
+/// refines within a family (HW vs WARP) and falls back further if it fails.
+fn detect_backend() -> Option<&'static str> {
+    unsafe {
+        let dll = wide(LIB_D3D12);
+        let h = LoadLibraryW(dll.as_ptr());
+        if h.is_null() {
+            let gl = wide(LIB_OPENGL32);
+            return (!LoadLibraryW(gl.as_ptr()).is_null()).then_some("gl");
+        }
+        let proc = GetProcAddress(h, b"D3D12CreateDevice\0".as_ptr());
+        if proc.is_null() {
+            FreeLibrary(h);
+            return None;
+        }
+        let create: D3D12CreateDeviceFn = std::mem::transmute(proc);
+        let mut device: *mut c_void = std::ptr::null_mut();
+        let hr = create(
+            std::ptr::null_mut(),
+            D3D_FEATURE_LEVEL_11_0,
+            &IID_ID3D12DEVICE,
+            &mut device,
+        );
+        if !device.is_null() {
+            let vtable = *(device as *const *const usize);
+            let release: unsafe extern "system" fn(*mut c_void) -> u32 =
+                std::mem::transmute(*vtable.add(2));
+            let _ = release(device);
+        }
+        FreeLibrary(h);
+        if hr >= 0 { Some("dx12") } else { None }
+    }
+}
+
+/// Available RAM in GiB (0.0 when the API call fails).
+fn memory_avail_gb() -> f64 {
+    unsafe {
+        let mut m: MEMORYSTATUSEX = std::mem::zeroed();
+        m.dw_length = std::mem::size_of::<MEMORYSTATUSEX>() as u32;
+        if GlobalMemoryStatusEx(&mut m) != 0 {
+            m.ull_avail_phys as f64 / 1e9
+        } else {
+            0.0
+        }
+    }
+}
+
+/// Brief human-readable summary of the watcher's pre-spawn probe. Passed to
+/// the monolith via `PDFSEARCH_PROBE_SUMMARY` so it lands in `pdfsearch.log`
+/// even though the watcher itself never writes the log.
+fn probe_summary() -> String {
+    format!(
+        "backend={}, ram_avail_gb={:.1}",
+        detect_backend().unwrap_or("none"),
+        memory_avail_gb()
+    )
+}
+
 /// Start the monolith (`pdfsearch.exe`) in show-on-start mode and remember the
 /// child handle so quit can wait for / force-terminate it.
 fn spawn_monolith() -> Result<(), String> {
@@ -220,6 +322,14 @@ fn spawn_monolith() -> Result<(), String> {
     }
     let mut cmd = Command::new(monolith);
     cmd.env("PDFSEARCH_SHOW_ON_START", "1");
+    // Pre-select the GPU backend so the popup starts on the right renderer
+    // immediately. An explicit user/env setting always wins over our probe.
+    if std::env::var_os("PDFSEARCH_BACKEND").is_none() {
+        if let Some(backend) = detect_backend() {
+            cmd.env("PDFSEARCH_BACKEND", backend);
+        }
+    }
+    cmd.env("PDFSEARCH_PROBE_SUMMARY", probe_summary());
     #[cfg(windows)]
     {
         // No console window for the monolith: it is a GUI process.

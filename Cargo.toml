@@ -19,13 +19,13 @@ anyhow = "1"
 # reproduces exclusively inside accesskit's node/hash-table code (WER 0xC0000005
 # at accesskit::Node / hashbrown::RawTable offsets, plus a captured null deref
 # in debug). The app only needs the wgpu renderer.
-eframe = { version = "0.37.0", default-features = false, features = ["wgpu", "default_fonts"] }
+eframe = { version = "0.37.0", default-features = false, features = ["wgpu", "glow", "default_fonts"] }
 # AccessKit comes in through egui's *and* egui-wgpu's default features too, so
 # they must be disabled explicitly (see `cargo tree -i accesskit`).
 egui = { version = "0.37.0", default-features = false, features = ["default_fonts"] }
 egui-wgpu = { version = "0.37.0", default-features = false }
-# eframe's "wgpu" feature doesn't enable wgpu backends; DX12 is the only
-# backend the app's `gfx.rs` selects (see `BackendPref::Dx12`).
+# eframe's "wgpu" feature doesn't enable wgpu backends; `gfx.rs` selects
+# backends from its probe chain (DX12 HW, DX12 WARP, then glow/OpenGL).
 wgpu = { version = "30", features = ["dx12"] }
 pdf_oxide = { version = "0.3.78", default-features = true }
 # OCR fallback for scanned/text-sparse PDFs (ocr_spec.md). tesseract-rs bundles
@@ -44,7 +44,7 @@ ort-sys = { version = "2.0.0-rc.15", features = ["disable-linking"] }
 # The watcher (`src/bin/hotkey.rs`) previously used the global-hotkey crate;
 # v2 moved to a raw Win32 low-level keyboard hook (SetWindowsHookExW), so the
 # crate is unused and removed 2026-11-12.
-windows-sys = { version = "0.61", features = ["Win32_System_Com", "Win32_Graphics_Gdi", "Win32_UI_Shell", "Win32_UI_Shell_Common", "Win32_Foundation", "Win32_UI_WindowsAndMessaging", "Win32_System_Threading"] }
+windows-sys = { version = "0.61", features = ["Win32_System_Com", "Win32_Graphics_Gdi", "Win32_UI_Shell", "Win32_UI_Shell_Common", "Win32_Foundation", "Win32_UI_WindowsAndMessaging", "Win32_System_Threading", "Win32_System_SystemInformation"] }
 sha1 = "0.10"
 sha2 = "0.10"
 
