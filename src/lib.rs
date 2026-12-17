@@ -1,8 +1,7 @@
-//! Library crate for the `pdfsearch-rs` binaries (popup, GUI, model service).
+//! Library crate for the `pdfsearch` executable (watcher, popup, engine).
 //!
-//! Modules are shared across the binaries so the model service
-//! (`pdfsearch-model.exe`) can load the same encoder/config code as the popup
-//! and the GUI.
+//! Modules are shared by the single binary and its tests/examples so the
+//! watcher, popup and engine load the same encoder/config code.
 
 #[cfg(test)]
 pub mod bench;
@@ -15,7 +14,6 @@ pub mod names;
 pub mod ocr;
 pub mod ort;
 pub mod pdf;
-pub mod picker;
 pub mod popup;
 pub mod probe;
 pub mod rerank;

@@ -29,7 +29,7 @@ ndarray = "0.17"
 ort-sys = { version = "2.0.0-rc.15", features = ["disable-linking"] }
 # The watcher (`src/watcher.rs`) uses a raw Win32 low-level keyboard hook
 # (SetWindowsHookExW) on its own thread; the global-hotkey crate is unused.
-windows-sys = { version = "0.61", features = ["Win32_System_Com", "Win32_Graphics_Gdi", "Win32_UI_Shell", "Win32_UI_Shell_Common", "Win32_Foundation", "Win32_UI_WindowsAndMessaging", "Win32_System_Threading", "Win32_System_SystemInformation", "Win32_System_Diagnostics_Debug", "Win32_Storage_FileSystem", "Win32_System_LibraryLoader", "Win32_System_Diagnostics_ToolHelp", "Win32_System_ProcessStatus"] }
+windows-sys = { version = "0.61", features = ["Win32_Graphics_Gdi", "Win32_UI_Shell", "Win32_Foundation", "Win32_UI_WindowsAndMessaging", "Win32_System_Threading", "Win32_System_SystemInformation", "Win32_System_Diagnostics_Debug", "Win32_Storage_FileSystem", "Win32_System_LibraryLoader", "Win32_System_Diagnostics_ToolHelp", "Win32_System_ProcessStatus"] }
 sha1 = "0.10"
 sha2 = "0.10"
 

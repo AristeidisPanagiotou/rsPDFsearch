@@ -1,7 +1,7 @@
 # build artifacts
 /target/
 
-# distributable bundle — regenerate via refresh_dist.ps1
+# distributable bundle — regenerate via tools/refresh_dist.ps1
 /dist/
 
 # large downloaded model assets (see README)
@@ -22,6 +22,19 @@ e2e_hotkey_run_*.log
 skills-lock.json
 graphify-out/
 .workbuddy-ai/
+
+# generated diagnostic output
+tools/target_diag_output.txt
+
+# cleanup safety hold
+.cleanup-archive/
+
+# OS / editor / temp artifacts
+.DS_Store
+Thumbs.db
+*.swp
+*.swo
+*.tmp
 
 # local secrets (GitHub PAT etc.)
 .env
