@@ -558,14 +558,11 @@ fn semantic_query_expansion(
     conn: &Connection,
     q_blob: &[u8],
     query: &str,
-    needs_bridge: bool,
 ) -> anyhow::Result<(String, Vec<String>)> {
-    if !needs_bridge {
-        return Ok((
-            query.to_string(),
-            vec!["(skipped: candidates already share tokens with query)".to_string()],
-        ));
-    }
+    // Always-on. A per-query "candidates already share tokens" shortcut made
+    // the same query sometimes expand and sometimes not, because the leading
+    // fused candidate could change with equal-score tie order. That produced
+    // non-reproducible rankings. Every search now runs the full pipeline.
     let mut stmt = conn.prepare(
         "SELECT te.token, tev.distance
          FROM token_embeddings_vec tev
@@ -614,22 +611,6 @@ fn semantic_query_expansion(
     Ok((format!("{query} {extra}"), lines))
 }
 
-/// True when the best-fused candidate doc already shares a folded token with
-/// the raw query — the lexical/token bridge exists, so semantic expansion
-/// would only inject noise (e.g. bank-document terms when the identity doc
-/// already matches). Expansion is reserved for the zero-overlap case it
-/// exists to solve; callers restrict the check to the single leading
-/// (best-fused) candidate, since an incidental token in a lower-ranked doc
-/// must not suppress the bridge the target doc needs.
-fn candidates_share_query_tokens(query: &str, docs: &[String]) -> bool {
-    let q_set: HashSet<String> = query_tokens(query).into_iter().collect();
-    if q_set.is_empty() {
-        return true;
-    }
-    docs.iter()
-        .any(|d| query_tokens(d).iter().any(|t| q_set.contains(t)))
-}
-
 /// Top `max_candidates` unique files by fused score, ready for reranking
 /// (spec §5.4 step 1).
 pub fn fused_candidates(
@@ -670,9 +651,7 @@ pub fn search_reranked(
         .iter()
         .map(|c| crate::rerank::truncate_for_rerank(&c.text, crate::rerank::CANDIDATE_TEXT_LIMIT))
         .collect();
-    let needs_bridge = !candidates_share_query_tokens(query, &docs[..docs.len().min(1)]);
-    let (enriched, _expansion_lines) =
-        semantic_query_expansion(&conn, &q_blob, query, needs_bridge)?;
+    let (enriched, _expansion_lines) = semantic_query_expansion(&conn, &q_blob, query)?;
     let scores = scorer.score_pairs(&enriched, &docs)?;
     if scores.len() != candidates.len() {
         anyhow::bail!(
@@ -944,15 +923,10 @@ pub fn search_reranked_traced(
         .map(|c| crate::rerank::truncate_for_rerank(&c.text, crate::rerank::CANDIDATE_TEXT_LIMIT))
         .collect();
     let t_exp = Instant::now();
-    let needs_bridge = !candidates_share_query_tokens(query, &docs[..docs.len().min(1)]);
-    let (enriched, expansion_lines) =
-        semantic_query_expansion(&conn, &q_blob, query, needs_bridge)?;
-    tr.step(
-        "semantic query expansion",
-        expansion_lines.len() > 1,
-        t_exp,
-        expansion_lines,
-    );
+    let (enriched, expansion_lines) = semantic_query_expansion(&conn, &q_blob, query)?;
+    // The step is always online: it ran for this query, whether or not token
+    // mining found bridge terms. A false trace here would imply a skipped step.
+    tr.step("semantic query expansion", true, t_exp, expansion_lines);
 
     let t1 = Instant::now();
     let scores = scorer.score_pairs(&enriched, &docs)?;
@@ -1359,7 +1333,10 @@ mod tests {
         assert!(results[0].snippet.starts_with("[filename match]"));
         assert!((results[0].distance - 0.95).abs() < 1e-6);
         let block = trace.fmt_block();
-        assert!(block.contains("semantic query expansion"), "{block}");
+        assert!(
+            block.contains("step semantic query expansion: hot=true"),
+            "{block}"
+        );
         let i0 = block.find("#0 Ταυτότητα.pdf").expect("rank #0 line");
         let i1 = block.find("#1 report.pdf").expect("rank #1 line");
         assert!(i0 < i1, "{block}");
@@ -1412,24 +1389,6 @@ mod tests {
     }
 
     #[test]
-    fn candidates_share_query_tokens_detects_lexical_bridge() {
-        assert!(candidates_share_query_tokens(
-            "ID",
-            &["Government identity card ID number.".to_string()]
-        ));
-        assert!(!candidates_share_query_tokens(
-            "ID",
-            &["Ταυτότητα 04-12-2025".to_string()]
-        ));
-        // Tokenization is folded and whole-token only: "AristeIDis" must not
-        // count as a bridge for "ID".
-        assert!(!candidates_share_query_tokens(
-            "ID",
-            &["Aristeidis".to_string()]
-        ));
-    }
-
-    #[test]
     fn semantic_query_expansion_mines_token_neighbor_terms() {
         // Identity chunk text with NO aliases: it shares zero tokens with the
         // query "ID". The expansion must surface the token-space neighbors of
@@ -1454,7 +1413,7 @@ mod tests {
         )
         .unwrap();
         let q_blob = serialize_float32(&near);
-        let (q, lines) = semantic_query_expansion(&conn, &q_blob, "ID", true).expect("expansion");
+        let (q, lines) = semantic_query_expansion(&conn, &q_blob, "ID").expect("expansion");
         assert!(q.starts_with("ID"), "{q}");
         assert!(q.contains("taytoteta"), "{q}");
         assert!(q.contains("ταυτοτητα"), "{q}");
@@ -1467,17 +1426,52 @@ mod tests {
         }
         assert!(lines.iter().any(|l| l.contains("tokens:")), "{lines:?}");
         // Deterministic.
-        let (q2, _) =
-            semantic_query_expansion(&conn, &q_blob, "ID", true).expect("expansion again");
+        let (q2, _) = semantic_query_expansion(&conn, &q_blob, "ID").expect("expansion again");
         assert_eq!(q, q2);
+    }
+
+    #[test]
+    fn semantic_query_expansion_runs_even_for_lexical_queries() {
+        // A query that already shares a token with the corpus must still be
+        // expanded. The old token-overlap shortcut made the same query expand
+        // or skip depending on which equal-score candidate led the fusion.
+        let (_db_path, conn) = temp_db("semexp_always_on");
+        conn.execute(
+            "INSERT INTO token_embeddings(token) VALUES ('taytoteta'), ('ταυτοτητα'), ('rib')",
+            [],
+        )
+        .unwrap();
+        let mut near = vec![0.0f32; 1024];
+        near[0] = 1.0;
+        conn.execute(
+            "INSERT INTO token_embeddings_vec(token_rowid, embedding) VALUES (1, ?1), (2, ?1), (3, ?1)",
+            rusqlite::params![serialize_float32(&near)],
+        )
+        .unwrap();
+        let q_blob = serialize_float32(&near);
+        // "taytoteta" is a corpus token, so the old bridge check would skip.
+        let (q, lines) = semantic_query_expansion(&conn, &q_blob, "taytoteta").expect("expansion");
+        assert!(q.starts_with("taytoteta "), "{q}");
+        for mined in ["ταυτοτητα", "rib"] {
+            assert!(
+                q.split_whitespace().any(|t| t == mined),
+                "missing {mined} in {q}"
+            );
+        }
+        assert!(lines.iter().any(|l| l.contains("tokens:")), "{lines:?}");
+        assert!(
+            !lines
+                .iter()
+                .any(|l| l.contains("skipped: candidates already share tokens")),
+            "{lines:?}"
+        );
     }
 
     #[test]
     fn semantic_query_expansion_noop_without_semantic_tokens() {
         let (_db_path, conn) = temp_db("semexp_no_tokens");
         let q_blob = serialize_float32(&vec![1.0f32; 1024]);
-        let (q, lines) =
-            semantic_query_expansion(&conn, &q_blob, "ID", true).expect("expansion empty");
+        let (q, lines) = semantic_query_expansion(&conn, &q_blob, "ID").expect("expansion empty");
         assert_eq!(q, "ID");
         assert!(
             lines.iter().any(|l| l.contains("no semantic tokens")),

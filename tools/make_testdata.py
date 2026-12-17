@@ -14,7 +14,7 @@ import textwrap
 
 import fitz  # PyMuPDF
 
-ROOT = os.path.dirname(os.path.abspath(__file__))
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 OUT = os.path.join(ROOT, "testdata")
 CORPUS = os.path.join(OUT, "rerank_corpus")
 os.makedirs(OUT, exist_ok=True)

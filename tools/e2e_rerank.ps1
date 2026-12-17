@@ -10,12 +10,12 @@
 #
 # Requires: models/bge-m3-int8, models/jina-reranker-v2-int8,
 #           testdata/rerank_corpus (16 PDFs + queries.json), WinLibs on PATH.
-# Usage:    powershell -ExecutionPolicy Bypass -File e2e_rerank.ps1
+# Usage:    powershell -ExecutionPolicy Bypass -File tools\e2e_rerank.ps1
 
 # NOTE: $ErrorActionPreference stays default (Continue): with "Stop",
 # PowerShell 5.1 converts native stderr output (cargo progress, warnings) into
 # terminating errors. Failures are detected via $LASTEXITCODE checks instead.
-$here = Split-Path -Parent $MyInvocation.MyCommand.Path
+$here = Split-Path -Parent $PSScriptRoot
 Set-Location $here
 
 $cargoBin = "$env:USERPROFILE\.cargo\bin"

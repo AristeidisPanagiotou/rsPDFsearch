@@ -2,12 +2,8 @@
 name = "pdfsearch-rs"
 version = "0.1.0"
 edition = "2024"
-description = "Local semantic PDF search (bge-m3 int8 + sqlite-vec + egui)"
+description = "Local semantic PDF search (bge-m3 int8 + sqlite-vec + cpui)"
 license = "MIT OR Apache-2.0"
-
-[[bin]]
-name = "pdfsearch-hotkey"
-path = "src/bin/hotkey.rs"
 
 [[bin]]
 name = "pdfsearch"
@@ -15,18 +11,8 @@ path = "src/main.rs"
 
 [dependencies]
 anyhow = "1"
-# AccessKit (screen-reader integration) is disabled: the Browse-button crash
-# reproduces exclusively inside accesskit's node/hash-table code (WER 0xC0000005
-# at accesskit::Node / hashbrown::RawTable offsets, plus a captured null deref
-# in debug). The app only needs the wgpu renderer.
-eframe = { version = "0.37.0", default-features = false, features = ["wgpu", "default_fonts"] }
-# AccessKit comes in through egui's *and* egui-wgpu's default features too, so
-# they must be disabled explicitly (see `cargo tree -i accesskit`).
-egui = { version = "0.37.0", default-features = false, features = ["default_fonts"] }
-egui-wgpu = { version = "0.37.0", default-features = false }
-# eframe's "wgpu" feature doesn't enable wgpu backends; DX12 is the only
-# backend the app's `gfx.rs` selects (see `BackendPref::Dx12`).
-wgpu = { version = "30", features = ["dx12"] }
+# CPU-rasterized native UI: no GPU, D3D12/OpenGL driver or WARP fallback.
+cpui = "0.3.0"
 pdf_oxide = { version = "0.3.78", default-features = true }
 # OCR fallback for scanned/text-sparse PDFs (ocr_spec.md). tesseract-rs bundles
 # + compiles Tesseract/Leptonica (build-tesseract) and embeds traineddata
@@ -41,10 +27,9 @@ sqlite-vec = { path = "third_party/sqlite-vec-0.1.9" }
 ort = { version = "2.0.0-rc.15", features = ["ndarray", "load-dynamic"] }
 ndarray = "0.17"
 ort-sys = { version = "2.0.0-rc.15", features = ["disable-linking"] }
-# The watcher (`src/bin/hotkey.rs`) previously used the global-hotkey crate;
-# v2 moved to a raw Win32 low-level keyboard hook (SetWindowsHookExW), so the
-# crate is unused and removed 2026-11-12.
-windows-sys = { version = "0.61", features = ["Win32_System_Com", "Win32_Graphics_Gdi", "Win32_UI_Shell", "Win32_UI_Shell_Common", "Win32_Foundation", "Win32_UI_WindowsAndMessaging", "Win32_System_Threading"] }
+# The watcher (`src/watcher.rs`) uses a raw Win32 low-level keyboard hook
+# (SetWindowsHookExW) on its own thread; the global-hotkey crate is unused.
+windows-sys = { version = "0.61", features = ["Win32_Graphics_Gdi", "Win32_UI_Shell", "Win32_Foundation", "Win32_UI_WindowsAndMessaging", "Win32_System_Threading", "Win32_System_SystemInformation", "Win32_System_Diagnostics_Debug", "Win32_Storage_FileSystem", "Win32_System_LibraryLoader", "Win32_System_Diagnostics_ToolHelp", "Win32_System_ProcessStatus"] }
 sha1 = "0.10"
 sha2 = "0.10"
 

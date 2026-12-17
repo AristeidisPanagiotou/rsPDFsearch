@@ -1,9 +1,10 @@
-//! PDF Search monolith: local RAG over PDFs (bge-m3 int8 + sqlite-vec + egui)
+//! PDF Search monolith: local RAG over PDFs (bge-m3 int8 + sqlite-vec + cpui)
 //!
 //! Usage:
-//!   pdfsearch.exe              run the PDF Search monolith (popup UI). The
-//!                             resident hotkey watcher (pdfsearch-hotkey.exe)
-//!                             spawns/shows/hides/quits this process.
+//!   pdfsearch.exe              start the resident hotkey watcher. Ctrl+Alt+P
+//!                             loads the monolith (models) and opens the popup;
+//!                             closing the popup unloads the monolith while the
+//!                             watcher stays resident. Ctrl+Alt+Shift+P exits.
 //!   pdfsearch.exe index <root> [--limit N] [--ocr auto|off|force]
 //!                             [--ocr-max-pages N] [--ocr-dpi N]
 //!                             index all PDFs under <root> using a local model
@@ -13,20 +14,24 @@
 //!                             print top-K matches for a query; --rerank
 //!                             additionally reorders candidates with the Jina
 //!                             multilingual cross-encoder (slower, more accurate)
+//!   pdfsearch.exe --probe     print a CPU/system capability report and exit
+//!                             (no window, no model load)
 //!
 //! Environment:
 //!   PDFSEARCH_MODEL_DIR         path to bge-m3-int8 model folder
 //!   PDFSEARCH_DB                path to SQLite database file
-//!   PDFSEARCH_SHOW_ON_START     1 = open the popup visible on startup (set by
-//!                               the watcher when it spawns this process)
+//!   PDFSEARCH_SHOW_ON_START     1 = start one popup session on launch (used by
+//!                               the e2e/visual checks; not needed normally)
 
 use std::path::PathBuf;
 
-use pdfsearch_rs::{config, encoder, indexer, ocr, popup, rerank, search, warn};
+mod crash;
+
+use pdfsearch_rs::{config, encoder, indexer, ocr, popup, probe, rerank, search, warn, watcher};
 
 fn print_usage() {
     eprintln!(
-        "usage: pdfsearch [index <root> [--limit N] [--ocr auto|off|force] [--ocr-max-pages N] [--ocr-dpi N] | search \"<query>\" [--top K] [--rerank]]"
+        "usage: pdfsearch [index <root> [--limit N] [--ocr auto|off|force] [--ocr-max-pages N] [--ocr-dpi N] | search \"<query>\" [--top K] [--rerank] | --probe]"
     );
 }
 
@@ -106,7 +111,7 @@ fn cmd_index(args: &[String]) -> anyhow::Result<()> {
         &root,
         &db,
         limit,
-        Some(&|i, u, f, s, _n, _m, _o, line| {
+        Some(&|i, u, f, s, _n, _o, line| {
             eprintln!(
                 "[{i} new / {u} cached / {f} failed / {s} scanned] \
                  {line}"
@@ -124,9 +129,6 @@ fn cmd_index(args: &[String]) -> anyhow::Result<()> {
             ", {} OCR pages / {} chars",
             stats.ocr_pages, stats.ocr_chars
         ));
-    }
-    if stats.mchunks > 0 {
-        summary.push_str(&format!(", {} mini-chunks", stats.mchunks));
     }
     println!("{summary}");
     Ok(())
@@ -200,18 +202,60 @@ fn cmd_search(args: &[String]) -> anyhow::Result<()> {
     Ok(())
 }
 
-fn run_monolith() -> anyhow::Result<()> {
-    // Unified session log: truncate + header once per monolith start.
+/// Install a panic hook that records panics in the unified session log
+/// (`pdfsearch.log`). The GUI binary has no console; without this a crash in
+/// any thread silently aborts the process (the “popup flashes and closes”
+/// symptom) and leaves zero evidence.
+fn install_panic_hook() {
+    std::panic::set_hook(Box::new(|info| {
+        let msg = format!("panic: {info}");
+        eprintln!("{msg}");
+        warn::append_error_log(&msg);
+    }));
+}
+
+/// `pdfsearch.exe --probe`: print host facts, then exit. No model load, no
+/// window, no GPU probing — the UI renders on the CPU.
+fn cmd_probe(args: &[String]) -> anyhow::Result<()> {
+    let (report, detail) = probe::detect_with_log();
+    print!("{}", probe::report_text(&report));
+    if args.iter().any(|a| a == "--verbose") {
+        for line in &detail {
+            println!("  {line}");
+        }
+    }
+    Ok(())
+}
+
+fn run_app() -> anyhow::Result<()> {
+    // Unified session log: truncate + header once per process start.
     warn::init_session_log();
+    // Host facts + third-party module / kernel-driver census. This leaves
+    // evidence in pdfsearch.log for Defender/SmartScreen troubleshooting.
+    for line in probe::detect_with_log().1 {
+        warn::append_error_log(&format!("probe: {line}"));
+    }
+    for m in probe::loaded_nonmicrosoft_modules() {
+        warn::append_error_log(&format!("module: {m}"));
+    }
+    for d in probe::loaded_kernel_drivers() {
+        warn::append_error_log(&format!("driver: {d}"));
+    }
+    // A directly launched watcher is a GUI app; CLI modes keep their console.
+    watcher::hide_console();
     popup::run_popup()
 }
 
 fn main() -> anyhow::Result<()> {
+    // First-chance native-crash logger must be installed before anything else.
+    crash::install();
+    install_panic_hook();
     let args: Vec<String> = std::env::args().skip(1).collect();
     match args.first().map(|s| s.as_str()) {
-        None => run_monolith(),
+        None => run_app(),
         Some("index") => cmd_index(&args[1..]),
         Some("search") => cmd_search(&args[1..]),
+        Some("--probe") => cmd_probe(&args[1..]),
         Some("-h") | Some("--help") => {
             print_usage();
             Ok(())

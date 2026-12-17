@@ -4,10 +4,10 @@
 # MinGW GCC runtime DLLs, and both model folders — nothing is resolved via PATH
 # or the repo tree at runtime.
 #
-# Usage: powershell -ExecutionPolicy Bypass -File refresh_dist.ps1
+# Usage: powershell -ExecutionPolicy Bypass -File tools\refresh_dist.ps1
 
 $ErrorActionPreference = 'Stop'
-$here = Split-Path -Parent $MyInvocation.MyCommand.Path
+$here = Split-Path -Parent $PSScriptRoot
 Set-Location $here
 
 # --- toolchain --------------------------------------------------------------
@@ -16,7 +16,10 @@ $env:Path = "C:\Users\Aris_\.cargo\bin;" + $env:Path
 
 # --- rebuild release --------------------------------------------------------
 Write-Host "=== cargo build --release ===" -ForegroundColor Cyan
-cargo build --release
+# PS 5.1: native stderr becomes a terminating NativeCommandError under
+# $ErrorActionPreference='Stop' (even with 2>&1). Let cmd merge streams so
+# cargo's warnings are plain text; the exit code below still gates on failure.
+& cmd /c "cargo build --release 2>&1"
 if ($LASTEXITCODE -ne 0) { throw "release build failed" }
 
 $rel = Join-Path $here "target\release"
@@ -33,7 +36,6 @@ if (Test-Path $dist) {
 # --- binaries + runtime DLLs ------------------------------------------------
 $binaries = @(
     "pdfsearch.exe",
-    "pdfsearch-hotkey.exe",
     "onnxruntime.dll",
     "onnxruntime_providers_shared.dll",
     "pdfium.dll",
@@ -72,4 +74,4 @@ foreach ($m in $models) {
 # --- summary ----------------------------------------------------------------
 $size = (Get-ChildItem $dist -Recurse -File | Measure-Object Length -Sum).Sum / 1MB
 Write-Host ("=== dist ready: {0:N1} MB ===" -f $size) -ForegroundColor Green
-Write-Host "Run .\verify_portable.ps1 to prove the bundle runs outside the repo tree."
+Write-Host "Run .\tools\verify_portable.ps1 to prove the bundle runs outside the repo tree."

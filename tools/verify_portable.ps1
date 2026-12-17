@@ -7,16 +7,16 @@
 # override cleared and APPDATA redirected, and assert:
 #   1. model + ORT resolve via the exe-dir probe (index a tiny dir), and
 #   2. the SQLite DB is created next to the exe (not in cwd), and
-#   3. the hotkey watcher binary starts resident.
+#   3. the single executable starts resident as the hotkey watcher.
 #
-# Usage: powershell -ExecutionPolicy Bypass -File verify_portable.ps1
+# Usage: powershell -ExecutionPolicy Bypass -File tools\verify_portable.ps1
 
 $ErrorActionPreference = 'Stop'
-$here = Split-Path -Parent $MyInvocation.MyCommand.Path
+$here = Split-Path -Parent $PSScriptRoot
 Set-Location $here
 
 $dist = Join-Path $here "dist"
-if (-not (Test-Path (Join-Path $dist "pdfsearch.exe"))) { throw "dist/pdfsearch.exe missing -- run refresh_dist.ps1 first" }
+if (-not (Test-Path (Join-Path $dist "pdfsearch.exe"))) { throw "dist/pdfsearch.exe missing -- run tools\refresh_dist.ps1 first" }
 foreach ($need in @("models\bge-m3-int8\onnx\model_int8.onnx", "models\jina-reranker-v2-int8\onnx\model_int8.onnx", "onnxruntime.dll", "onnxruntime_providers_shared.dll", "pdfium.dll", "libstdc++-6.dll", "libwinpthread-1.dll", "libgcc_s_seh-1.dll")) {
     if (-not (Test-Path (Join-Path $dist $need))) { throw "dist missing component: $need" }
 }
@@ -70,10 +70,11 @@ try {
     if ($LASTEXITCODE -ne 0) { throw "portable search failed:`n$res" }
     Write-Host "SEARCH_OK"
 
-    # --- 4. hotkey watcher binary starts resident ---------------------------
-    $w = Start-Process -FilePath (Join-Path $stage "pdfsearch-hotkey.exe") -WorkingDirectory $work -PassThru
+    # --- 4. single exe starts resident as the watcher ------------------------
+    $w = Start-Process -FilePath $exe -WorkingDirectory $work -PassThru
     Start-Sleep -Seconds 2
     Write-Host "WATCHER_RESIDENT=$(-not $w.HasExited)"
+    if ($w.HasExited) { throw "watcher exited instead of staying resident" }
     Stop-Process -Id $w.Id -Force -ErrorAction SilentlyContinue
 
     Write-Host "PORTABLE VERIFICATION PASSED" -ForegroundColor Green

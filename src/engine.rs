@@ -31,6 +31,9 @@ pub enum Cmd {
     },
     /// Run a semantic search for `query`.
     Search { query: String },
+    /// Stop the worker so it drops the model and reranker. Sent when a popup
+    /// session ends; the watcher thread stays resident in the same process.
+    Shutdown,
 }
 
 /// Messages delivered from the engine worker back to the UI.
@@ -57,6 +60,43 @@ pub enum Msg {
 #[derive(Clone)]
 pub struct Engine {
     tx: Sender<Cmd>,
+}
+
+/// Owns one monolith session: the worker thread plus the model and reranker it
+/// holds. Dropping the session stops the worker (**and its reranker loader**)
+/// and joins both threads, so the ~870 MB of model weights are released before
+/// the watcher accepts the next hotkey.
+pub struct EngineSession {
+    pub engine: Engine,
+    pub msgs: Receiver<Msg>,
+    worker: Option<thread::JoinHandle<()>>,
+}
+
+impl EngineSession {
+    /// Spawn a worker with the real reranker loader.
+    pub fn spawn() -> Self {
+        Self::spawn_with_loader(Box::new(load_reranker))
+    }
+
+    fn spawn_with_loader(loader: RerankerLoader) -> Self {
+        let (cmd_tx, cmd_rx) = channel();
+        let (msg_tx, msg_rx) = channel();
+        let worker = thread::spawn(move || worker(cmd_rx, msg_tx, loader));
+        Self {
+            engine: Engine { tx: cmd_tx },
+            msgs: msg_rx,
+            worker: Some(worker),
+        }
+    }
+}
+
+impl Drop for EngineSession {
+    fn drop(&mut self) {
+        let _ = self.engine.send(Cmd::Shutdown);
+        if let Some(worker) = self.worker.take() {
+            let _ = worker.join();
+        }
+    }
 }
 
 /// Boxed factory for the 267 MB reranker; injectable so tests can stall or
@@ -97,21 +137,36 @@ fn load_reranker() -> anyhow::Result<Reranker> {
 /// fused-only ranking until `try_get()` returns a loaded model (spec §6).
 struct RerankerHandle {
     rx: Receiver<anyhow::Result<Reranker>>,
+    loader: Option<thread::JoinHandle<()>>,
 }
 
 impl RerankerHandle {
     fn spawn_with_loader(loader: RerankerLoader) -> Self {
         let (tx, rx) = channel();
-        thread::spawn(move || {
+        let loader = thread::spawn(move || {
             let _ = tx.send(loader());
         });
-        Self { rx }
+        Self {
+            rx,
+            loader: Some(loader),
+        }
     }
 
     /// `Some(Ok(model))` when loaded; `Some(Err(_))` when loading failed;
     /// `None` while loading is still in flight (or the loader stopped).
     fn try_get(&mut self) -> Option<anyhow::Result<Reranker>> {
         self.rx.try_recv().ok()
+    }
+}
+
+impl Drop for RerankerHandle {
+    fn drop(&mut self) {
+        // If a load is still in flight when the session ends, wait for it to
+        // finish and drop its result; otherwise its weights stay mapped until
+        // process exit, defeating the unload-on-file-open guarantee.
+        if let Some(loader) = self.loader.take() {
+            let _ = loader.join();
+        }
     }
 }
 
@@ -215,7 +270,7 @@ fn worker(cmd_rx: Receiver<Cmd>, msg_tx: Sender<Msg>, reranker_loader: RerankerL
                         &root,
                         &db,
                         limit,
-                        Some(&move |i, u, f, s, _n, _m, _o, line| {
+                        Some(&move |i, u, f, s, _n, _o, line| {
                             let msg = format!(
                                 "[{i} new / {u} cached / {f} failed / {s} scanned] \
                                  {line}"
@@ -284,6 +339,7 @@ fn worker(cmd_rx: Receiver<Cmd>, msg_tx: Sender<Msg>, reranker_loader: RerankerL
                     return;
                 }
             }
+            Ok(Cmd::Shutdown) => break, // drops `model` + `reranker_handle`
             Err(RecvTimeoutError::Timeout) => {}
             Err(RecvTimeoutError::Disconnected) => return,
         }
