@@ -295,6 +295,8 @@ Global hotkey: `Ctrl+Alt+Space`. Behaviour:
 Implementation: `global-hotkey` crate for registration, `tao` + `winit` + `egui` (or `eframe` — simplest) for the window. Pre-warm the encoder on process start so first query is not penalised by model load; if warm startup exceeds ~500 ms, spawn the encoder load on a background thread and gate queries on a cond-ready signal.
 
 > **Superseded (2026-11-04, v2):** the shipped watcher (`src/bin/hotkey.rs`) uses a raw Win32 low-level keyboard hook (`SetWindowsHookExW`, pure std FFI) instead of the `global-hotkey` crate, and the popup is `eframe`/`egui`; the `global-hotkey` dependency was removed 2026-11-12.
+>
+> **Current (2026-12-17, v3):** one `pdfsearch.exe` contains the watcher and the popup. `src/watcher.rs` owns the low-level hook on a dedicated thread; `src/popup.rs` starts an `EngineSession` on each hotkey and drops it when the popup closes, so models are resident only during an active session. The UI is CPU-rendered with `cpui`; no `egui`/`eframe` or GPU backend remains.
 
 ---
 

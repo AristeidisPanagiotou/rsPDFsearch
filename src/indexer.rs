@@ -10,18 +10,13 @@ use sha1::Digest;
 use crate::db::{ensure_chunks_fts_backfilled, file_row, serialize_float32, setup_schema};
 use crate::encoder::Embedder;
 use crate::ocr::OcrEngine;
-use crate::pdf::{extract_pdf, pdfium_pages_text};
+use crate::pdf::extract_pdf;
 use crate::search::ensure_token_embeddings_backfilled;
 use crate::walker::iter_pdfs;
 
 pub const CHUNK_CHARS: usize = 1000;
 pub const OVERLAP: usize = 100;
 pub const MIN_CHUNK_CHARS: usize = 80;
-/// Floor for the fallback "mini-chunk" pass. When a small document's native
-/// text yields no chunk ≥ [`MIN_CHUNK_CHARS`] (e.g. ID cards, short forms), the
-/// same sliding chunker runs again at this lower threshold so short-but-real
-/// text is indexed without triggering OCR.
-pub const MIN_MCHUNK_CHARS: usize = 10;
 
 /// Page number used for the synthetic standalone filename chunk. Content
 /// chunks always start at page 1; the filename chunk shares page 1 (matching
@@ -152,29 +147,25 @@ fn remove_file_rows(conn: &Connection, rel: &str) -> anyhow::Result<()> {
 }
 
 /// Outcome of indexing one PDF: whether it was (re)indexed plus per-tier chunk
-/// counts used for logging (normal text chunks, fallback mini-chunks, OCR
-/// chunks).
+/// counts used for logging (normal text chunks and OCR chunks).
 #[derive(Debug, Clone, Copy, Default)]
 pub struct FileIndexOutcome {
     pub indexed: bool,
     pub normal_chunks: usize,
-    pub mchunks: usize,
     pub ocr_chunks: usize,
     /// Whether the normal text-layer chunking pass ran for this file.
     pub normal_fired: bool,
-    /// Whether the mini-chunk fallback pass ran (only when the normal pass
-    /// yielded zero usable chunks).
-    pub mini_fired: bool,
-    /// Whether the OCR fallback ran (only when both text passes yielded zero
+    /// Whether the OCR fallback ran (only when the text pass yielded zero
     /// usable chunks and an OCR engine was available).
     pub ocr_fired: bool,
 }
 
 impl FileIndexOutcome {
-    /// Per-tier strategy report for logs, e.g. `chunk 12 mchunk - ocr 0`.
+    /// Per-tier strategy report for logs, e.g. `chunk 12 ocr 0`.
     ///
     /// Token rules: strategy fired + chunks retrieved → the count; fired but
-    /// zero chunks → `0`; never fired → `-`.
+    /// zero chunks → `0`; never fired → `-`. The OCR number is the count of
+    /// OCR-derived chunks, not the number of Tesseract passes.
     pub fn strategy_report(&self) -> String {
         let tok = |fired: bool, n: usize| {
             if fired {
@@ -184,9 +175,8 @@ impl FileIndexOutcome {
             }
         };
         format!(
-            "chunk {} mchunk {} ocr {}",
+            "chunk {} ocr {}",
             tok(self.normal_fired, self.normal_chunks),
-            tok(self.mini_fired, self.mchunks),
             tok(self.ocr_fired, self.ocr_chunks),
         )
     }
@@ -210,10 +200,8 @@ pub fn index_pdf(
         return Ok(FileIndexOutcome {
             indexed: false,
             normal_chunks: 0,
-            mchunks: 0,
             ocr_chunks: 0,
             normal_fired: false,
-            mini_fired: false,
             ocr_fired: false,
         }); // fast path
     }
@@ -225,10 +213,8 @@ pub fn index_pdf(
         return Ok(FileIndexOutcome {
             indexed: false,
             normal_chunks: 0,
-            mchunks: 0,
             ocr_chunks: 0,
             normal_fired: false,
-            mini_fired: false,
             ocr_fired: false,
         }); // contents unchanged
     }
@@ -240,10 +226,9 @@ pub fn index_pdf(
     let (pages, page_count) = extract_pdf(path)?;
     let mut seen = std::collections::HashSet::new();
     // (page_no, chunk_idx, text, is_ocr)
-    let mut flat: Vec<(u32, i64, String, i64, i64)> = Vec::new();
+    let mut flat: Vec<(u32, i64, String, i64)> = Vec::new();
     let mut normal_chunks = 0usize;
     let mut ocr_chunks = 0usize;
-    let mut mchunks = 0usize;
     // Whether the OCR fallback ran (set when triggered below).
     let mut ocr_fired = false;
     for page in &pages {
@@ -255,52 +240,8 @@ pub fn index_pdf(
             if !seen.insert(ch) {
                 continue;
             }
-            flat.push((page.page_no, ci as i64, c, 0, 0));
+            flat.push((page.page_no, ci as i64, c, 0));
             normal_chunks += 1;
-        }
-    }
-
-    // --- mini-chunk fallback ---
-    // Small documents (ID cards, short forms) often have native text below the
-    // MIN_CHUNK_CHARS floor on every page, which would previously send them
-    // through OCR. If the normal pass produced zero usable chunks, re-run the
-    // same sliding chunker at MIN_MCHUNK_CHARS so short-but-real text is indexed
-    // without the OCR cost; OCR remains reserved for truly scanned/image-only
-    // documents.
-    let mini_fired = flat.is_empty();
-    if flat.is_empty() {
-        for page in &pages {
-            for (ci, c) in chunks(&page.text).into_iter().enumerate() {
-                if c.trim().chars().count() < MIN_MCHUNK_CHARS {
-                    continue;
-                }
-                let ch = chunk_hash(&c);
-                if !seen.insert(ch) {
-                    continue;
-                }
-                flat.push((page.page_no, ci as i64, c, 0, 1));
-                mchunks += 1;
-            }
-        }
-        // Pdfium text-layer fallback (mchunk tier): if pdf_oxide still produced
-        // nothing usable, ask the same renderer used for OCR for its text. This
-        // runs before OCR so scanned-looking-but-text-bearing PDFs are indexed
-        // at the cheap mini-tier instead of consuming an OCR budget.
-        if flat.is_empty() {
-            let recovered = pdfium_pages_text(path, pages.iter().map(|p| p.page_no));
-            for (page_no, text) in recovered {
-                for (ci, c) in chunks(&text).into_iter().enumerate() {
-                    if c.trim().chars().count() < MIN_MCHUNK_CHARS {
-                        continue;
-                    }
-                    let ch = chunk_hash(&c);
-                    if !seen.insert(ch) {
-                        continue;
-                    }
-                    flat.push((page_no, ci as i64, c, 0, 1));
-                    mchunks += 1;
-                }
-            }
         }
     }
 
@@ -324,7 +265,7 @@ pub fn index_pdf(
                         }
                         // No hash-dedupe among OCR chunks: identical OCR content
                         // on different scanned pages must not be collapsed away.
-                        flat.push((page_no, ci as i64, c, 1, 0));
+                        flat.push((page_no, ci as i64, c, 1));
                         ocr_chunks += 1;
                     }
                 }
@@ -349,7 +290,7 @@ pub fn index_pdf(
             crate::names::FILENAME_MATCH_SNIPPET_PREFIX,
             crate::names::expand_document_name(&stem)
         );
-        flat.push((FILENAME_CHUNK_PAGE, FILENAME_CHUNK_IDX, fname_text, 0, 0));
+        flat.push((FILENAME_CHUNK_PAGE, FILENAME_CHUNK_IDX, fname_text, 0));
     }
 
     if flat.is_empty() {
@@ -363,10 +304,8 @@ pub fn index_pdf(
         return Ok(FileIndexOutcome {
             indexed: true,
             normal_chunks,
-            mchunks,
             ocr_chunks,
             normal_fired: true,
-            mini_fired,
             ocr_fired,
         });
     }
@@ -375,12 +314,12 @@ pub fn index_pdf(
     let tx = conn.transaction()?;
     // Batch-embed in EMBED_BATCH_SIZE groups (spec §4/§6), then write rows.
     for batch in flat.chunks(crate::config::EMBED_BATCH_SIZE) {
-        let texts: Vec<String> = batch.iter().map(|(_, _, t, _, _)| t.clone()).collect();
+        let texts: Vec<String> = batch.iter().map(|(_, _, t, _)| t.clone()).collect();
         let embs = embedder.embed(&texts)?;
-        for ((page_no, ci, text, ocr_flag, mchunk_flag), emb) in batch.iter().zip(embs) {
+        for ((page_no, ci, text, ocr_flag), emb) in batch.iter().zip(embs) {
             tx.execute(
-                "INSERT INTO chunks(file_path, page, chunk_idx, text, ocr, mchunk) VALUES (?1,?2,?3,?4,?5,?6)",
-                rusqlite::params![rel, page_no, ci, text, ocr_flag, mchunk_flag],
+                "INSERT INTO chunks(file_path, page, chunk_idx, text, ocr) VALUES (?1,?2,?3,?4,?5)",
+                rusqlite::params![rel, page_no, ci, text, ocr_flag],
             )?;
             let rowid = tx.last_insert_rowid();
             let blob = serialize_float32(&emb);
@@ -403,10 +342,8 @@ pub fn index_pdf(
     Ok(FileIndexOutcome {
         indexed: true,
         normal_chunks,
-        mchunks,
         ocr_chunks,
         normal_fired: true,
-        mini_fired,
         ocr_fired,
     })
 }
@@ -420,13 +357,11 @@ pub struct IndexStats {
     pub ocr_pages: usize,
     /// Characters kept from OCR output during this run.
     pub ocr_chars: usize,
-    /// Fallback mini-chunks indexed across every file in this run.
-    pub mchunks: usize,
 }
 
 /// Progress callback type: (indexed, unchanged, failed, scanned, normal chunks,
-/// mchunks, ocr chunks, detail line).
-pub type ProgressFn = dyn Fn(usize, usize, usize, usize, usize, usize, usize, &str);
+/// ocr chunks, detail line).
+pub type ProgressFn = dyn Fn(usize, usize, usize, usize, usize, usize, &str);
 
 /// After walking `root`, remove rows for files that used to be tracked under
 /// `root` but no longer exist on disk. Sweeps only paths beneath `root`
@@ -489,9 +424,22 @@ pub fn index_tree(
         failed: 0,
         ocr_pages: 0,
         ocr_chars: 0,
-        mchunks: 0,
     };
     for pdf in &pdfs {
+        // Report the file before work starts. A slow OCR or embedding pass
+        // otherwise leaves the previous file's completion line on screen and
+        // looks like a stall.
+        if let Some(p) = progress {
+            p(
+                stats.indexed,
+                stats.unchanged,
+                stats.failed,
+                stats.scanned,
+                0,
+                0,
+                &format!("working {}", pdf.display()),
+            );
+        }
         let result = match ocr.as_deref_mut() {
             Some(e) => index_pdf(pdf, &mut conn, embedder, Some(e)),
             None => index_pdf(pdf, &mut conn, embedder, None),
@@ -502,7 +450,6 @@ pub fn index_tree(
                     stats.indexed += 1;
                 } else {
                     stats.unchanged += 1;
-                    stats.mchunks += outcome.mchunks;
                 }
                 if let Some(p) = progress {
                     let status = if outcome.indexed { "ok" } else { "unchanged" };
@@ -512,7 +459,6 @@ pub fn index_tree(
                         stats.failed,
                         stats.scanned,
                         outcome.normal_chunks,
-                        outcome.mchunks,
                         outcome.ocr_chunks,
                         &format!("{} {status} {}", outcome.strategy_report(), pdf.display()),
                     );
@@ -526,7 +472,6 @@ pub fn index_tree(
                         stats.unchanged,
                         stats.failed,
                         stats.scanned,
-                        0,
                         0,
                         0,
                         &format!("FAIL {}: {e:#}", pdf.display()),
@@ -553,7 +498,6 @@ pub fn index_tree(
             stats.scanned,
             0,
             0,
-            0,
             &format!("pruned {pruned} deleted file(s)"),
         );
     }
@@ -571,7 +515,6 @@ pub fn index_tree(
             stats.unchanged,
             stats.failed,
             stats.scanned,
-            0,
             0,
             0,
             &format!("token embeddings backfilled ({n} tokens)"),
@@ -1164,8 +1107,7 @@ mod tests {
 
     /// Hand-written single-page PDF whose content stream carries a *short*
     /// line of native text (≈45 chars, well below MIN_CHUNK_CHARS per chunk),
-    /// so the normal text pass yields zero chunks and the mini-chunk fallback
-    /// must engage instead of OCR.
+    /// so the text pass yields zero chunks and OCR is the only fallback.
     fn minimal_tiny_text_pdf(dir: &std::path::Path) -> std::path::PathBuf {
         let sample = "Short native text for an ID card.";
         let mut buf = String::new();
@@ -1200,11 +1142,10 @@ mod tests {
     }
 
     /// A tiny textual PDF (short native text below MIN_CHUNK_CHARS per chunk)
-    /// must index via the mini-chunk pass and must NOT trigger OCR, and the
-    /// returned outcome must report the per-tier chunk counts.
+    /// has no indexable native chunks, so OCR is the only fallback.
     #[test]
-    fn tiny_text_layer_uses_minichunks_not_ocr() {
-        let dir = std::env::temp_dir().join(format!("rspdf_indexer_mchunk_{}", std::process::id()));
+    fn tiny_text_layer_falls_back_to_ocr() {
+        let dir = std::env::temp_dir().join(format!("rspdf_indexer_tiny_{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let pdf = minimal_tiny_text_pdf(&dir);
 
@@ -1217,28 +1158,31 @@ mod tests {
         let mut ocr = CountingOcr::new();
         let oc = index_pdf(&pdf, &mut conn, &mut ed, Some(&mut ocr)).expect("index");
         assert!(oc.indexed);
-        assert_eq!(ocr.calls, 0, "mini-chunk pass must preempt OCR");
+        assert_eq!(ocr.calls, 1, "short native text must fall through to OCR");
         assert_eq!(
             oc.normal_chunks, 0,
             "short text must not produce normal chunks"
         );
-        assert!(oc.mchunks > 0, "short native text must become mini-chunks");
-        assert_eq!(oc.ocr_chunks, 0);
+        assert!(oc.ocr_chunks > 0, "OCR text must be indexed");
         assert!(oc.normal_fired, "text pass must be marked fired");
-        assert!(oc.mini_fired, "mini-chunk pass must be marked fired");
-        assert!(!oc.ocr_fired, "OCR must be marked not-fired");
+        assert!(oc.ocr_fired, "OCR must be marked fired");
 
-        let m_rows: i64 = conn
-            .query_row("SELECT count(*) FROM chunks WHERE mchunk = 1", [], |r| {
-                r.get(0)
-            })
-            .unwrap();
-        assert!(m_rows > 0, "mini-chunks must be flagged in the DB");
+        let cols: Vec<String> = {
+            let mut stmt = conn
+                .prepare("SELECT name FROM pragma_table_info('chunks') ORDER BY name")
+                .unwrap();
+            let rows = stmt.query_map([], |r| r.get::<_, String>(0)).unwrap();
+            rows.collect::<Result<Vec<_>, _>>().unwrap()
+        };
+        assert_eq!(
+            cols,
+            ["chunk_idx", "file_path", "ocr", "page", "rowid", "text"]
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// The walk's progress callback must receive per-file chunk-tier counts
-    /// (normal chunks, mini-chunks, OCR chunks) in every progress line.
+    /// (normal chunks, OCR chunks) in every completion line.
     #[test]
     fn progress_lines_report_per_file_chunk_counts() {
         let corpus = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -1263,10 +1207,10 @@ mod tests {
             &root,
             &db_path,
             None,
-            Some(&move |i, u, f, s, n, m, o, line| {
+            Some(&move |i, u, f, s, n, o, line| {
                 lines_capture
                     .borrow_mut()
-                    .push(format!("{i} {u} {f} {s} {n} {m} {o} {line}"));
+                    .push(format!("{i} {u} {f} {s} {n} {o} {line}"));
             }),
             None,
             &mut ed,
@@ -1275,14 +1219,14 @@ mod tests {
         assert!(stats.indexed >= 1, "corpus PDF must index");
         let got = lines.borrow();
         assert!(!got.is_empty(), "expected progress lines, got {got:?}");
-        // Every progress line must carry the per-strategy report with tokens
-        // for chunk/mchunk/ocr (count, "-" when never fired, or "0" when fired
-        // with no chunks).
+        // Every completion line must carry the per-strategy report with tokens
+        // for chunk/ocr (count, "-" when never fired, or "0" when fired with
+        // no chunks). Start-of-file lines carry no tier counts.
         assert!(
             got.iter()
-                .filter(|l| !l.contains("token embeddings backfilled"))
-                .all(|l| l.contains("chunk ") && l.contains("mchunk ") && l.contains("ocr ")),
-            "progress lines must carry per-strategy tokens: {got:?}"
+                .filter(|l| !l.contains("token embeddings backfilled") && !l.contains("working "))
+                .all(|l| l.contains("chunk ") && l.contains("ocr ")),
+            "completion lines must carry per-strategy tokens: {got:?}"
         );
         // The token-embedding backfill (runs at the end of indexing) must be
         // reported as its own progress line.
@@ -1316,34 +1260,26 @@ mod tests {
         let fired_with_counts = FileIndexOutcome {
             indexed: true,
             normal_chunks: 3,
-            mchunks: 0,
             ocr_chunks: 0,
             normal_fired: true,
-            mini_fired: true,
             ocr_fired: false,
         };
-        assert_eq!(
-            fired_with_counts.strategy_report(),
-            "chunk 3 mchunk 0 ocr -"
-        );
+        assert_eq!(fired_with_counts.strategy_report(), "chunk 3 ocr -");
 
         let nothing_fired = FileIndexOutcome::default();
-        assert_eq!(nothing_fired.strategy_report(), "chunk - mchunk - ocr -");
+        assert_eq!(nothing_fired.strategy_report(), "chunk - ocr -");
 
         let ocr_only_empty = FileIndexOutcome {
             ocr_chunks: 5,
             ocr_fired: true,
             ..Default::default()
         };
-        assert_eq!(ocr_only_empty.strategy_report(), "chunk - mchunk - ocr 5");
+        assert_eq!(ocr_only_empty.strategy_report(), "chunk - ocr 5");
 
         let normal_fired_below_floor = FileIndexOutcome {
             normal_fired: true,
             ..Default::default()
         };
-        assert_eq!(
-            normal_fired_below_floor.strategy_report(),
-            "chunk 0 mchunk - ocr -"
-        );
+        assert_eq!(normal_fired_below_floor.strategy_report(), "chunk 0 ocr -");
     }
 }

@@ -130,8 +130,7 @@ fn wide(s: &str) -> Vec<u16> {
 
 /// Post a `WM_CLOSE` to the top-level window whose title is exactly `title`.
 /// Works even when the window is hidden (the Win32 message queue delivers the
-/// posted message regardless of visibility, unlike egui's repaint loop which
-/// idles while a viewport is invisible). Returns `false` if no such window
+/// posted message regardless of visibility). Returns `false` if no such window
 /// exists; the caller should then fall back to other close mechanisms.
 #[cfg(target_os = "windows")]
 pub fn post_close_message(title: &str) -> bool {

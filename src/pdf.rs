@@ -99,38 +99,6 @@ fn cluster_lines_into_blocks(lines: Vec<pdf_oxide::layout::TextLine>) -> Vec<Blo
     blocks
 }
 
-/// Extract native text via pdfium for the given pages, opening the document
-/// once. Used by the indexer's mini-chunk fallback tier: when pdf_oxide
-/// produced no usable chunks, this recovers text that pdf_oxide's glyph
-/// mapping cannot (missing ToUnicode, unembedded subset fonts, exotic CMaps)
-/// before OCR is considered. Returns only pages with non-empty trimmed text.
-pub(crate) fn pdfium_pages_text(
-    path: &Path,
-    page_nos: impl IntoIterator<Item = u32>,
-) -> Vec<(u32, String)> {
-    let Ok(pdfium) = crate::ocr::bind_pdfium() else {
-        return Vec::new();
-    };
-    let Ok(doc) = pdfium.load_pdf_from_file(path, None) else {
-        return Vec::new();
-    };
-    let mut out = Vec::new();
-    for page_no in page_nos {
-        let Ok(page) = doc.pages().get(page_no as i32) else {
-            continue;
-        };
-        let Ok(text) = page.text() else {
-            continue;
-        };
-        let text = text.to_string();
-        let trimmed = text.trim();
-        if !trimmed.is_empty() {
-            out.push((page_no, trimmed.to_string()));
-        }
-    }
-    out
-}
-
 /// Extract per-page text exactly like the Python `extract_pdf`. Returns the
 /// extracted pages plus the document's total page count (needed by the OCR
 /// fallback to know which pages are image-only).
@@ -154,9 +122,6 @@ pub fn extract_pdf(path: &Path) -> anyhow::Result<(Vec<PageText>, u32)> {
             // fallback), try the plain-text pipeline: it is more tolerant of
             // PDFs whose fonts/streams defeat line clustering (subset fonts,
             // unusual encodings, single-line layouts).
-            // pdf_oxide is the primary extractor; pdfium text extraction is
-            // deliberately *not* consulted here — the indexer may use it in
-            // the mini-chunk fallback pass instead.
             if let Ok(t) = doc.extract_text(idx) {
                 let t = t.trim().to_string();
                 if !t.is_empty() {
@@ -267,24 +232,6 @@ mod tests {
                 chars > 2000,
                 "{name}: expected substantial text, got {chars} chars"
             );
-        }
-    }
-
-    #[test]
-    fn pdfium_mchunk_fallback_recovers_bureau_text() {
-        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("testdata/Bureau");
-        if crate::ocr::bind_pdfium().is_err() {
-            eprintln!("pdfium.dll unavailable; skipping pdfium recovery test");
-            return;
-        }
-        for name in ["PANAGIOTOU_contrat_doctoral.pdf", "DOSSIER-DADMISSION.pdf"] {
-            let p = dir.join(name);
-            if !p.exists() {
-                continue;
-            }
-            let recovered = pdfium_pages_text(&p, 1..=10);
-            let chars: usize = recovered.iter().map(|(_, t)| t.chars().count()).sum();
-            assert!(chars > 2000, "{name}: pdfium recovery too small: {chars}");
         }
     }
 }

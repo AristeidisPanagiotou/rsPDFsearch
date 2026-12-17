@@ -52,14 +52,14 @@ cargo build --release
 | `Compiler family detection failed ... failed to find tool "gcc.exe"` | WinLibs bin not on PATH | prepend `...\WinLibs\mingw64\bin` |
 | `cannot execute 'cc1': No such file or directory` | `cc` found rustup's stub gcc | same as above |
 | `error: expected identifier, found reserved keyword 'gen'` | Rust 2024 reserves `gen` | rename to `generation` (see `src/popup.rs`) |
-| `links to the native library 'sqlite3' ... conflicts` | workspace pulled vendored dev-deps | keep the project a **single package**; watcher is a second `[[bin]]` (`src/bin/hotkey.rs`), not a separate workspace crate |
+| `links to the native library 'sqlite3' ... conflicts` | workspace pulled vendored dev-deps | keep the project a **single package** with one binary; the watcher is the `src/watcher.rs` module, not a separate crate or `[[bin]]` |
 
 ## Why the workspace was reverted
 
 A temporary `[workspace]` (members `.` + `watcher`) caused Cargo to unify the vendored
 `sqlite-vec` **dev-dependencies** (`rusqlite 0.31` → `libsqlite3-sys 0.28`) with the main
 app's `rusqlite 0.41` → `libsqlite3-sys 0.39`, producing a `links = "sqlite3"` conflict.
-The watcher binary is therefore a `[[bin]]` inside the same package, which keeps one
+The watcher is now a module (`src/watcher.rs`) inside the one binary, which keeps one
 Cargo.lock and one dependency graph.
 
 ## Runtime DLLs (since 2026-11-12)

@@ -17,8 +17,7 @@ CREATE TABLE IF NOT EXISTS chunks(
   page INTEGER,
   chunk_idx INTEGER,
   text TEXT NOT NULL,
-  ocr INTEGER NOT NULL DEFAULT 0,
-  mchunk INTEGER NOT NULL DEFAULT 0
+  ocr INTEGER NOT NULL DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS chunks_by_file ON chunks(file_path);
 
@@ -122,26 +121,9 @@ pub fn ensure_ocr_column(conn: &Connection) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Like [`ensure_ocr_column`] but for the `mchunk` column added with the
-/// mini-chunk fallback (Phase 6): small documents whose native text is below
-/// the normal chunk floor are indexed as dedicated "mini-chunk" rows instead of
-/// being sent to OCR.
-pub fn ensure_mchunk_column(conn: &Connection) -> anyhow::Result<()> {
-    let has: i64 = conn.query_row(
-        "SELECT count(*) FROM pragma_table_info('chunks') WHERE name = 'mchunk'",
-        [],
-        |r| r.get(0),
-    )?;
-    if has == 0 {
-        conn.execute_batch("ALTER TABLE chunks ADD COLUMN mchunk INTEGER NOT NULL DEFAULT 0")?;
-    }
-    Ok(())
-}
-
 pub fn setup_schema(conn: &Connection) -> anyhow::Result<()> {
     conn.execute_batch(SCHEMA).context("creating schema")?;
     ensure_ocr_column(conn).context("adding ocr column")?;
-    ensure_mchunk_column(conn).context("adding mchunk column")?;
     Ok(())
 }
 

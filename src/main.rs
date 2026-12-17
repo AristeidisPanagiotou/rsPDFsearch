@@ -1,9 +1,10 @@
-//! PDF Search monolith: local RAG over PDFs (bge-m3 int8 + sqlite-vec + egui)
+//! PDF Search monolith: local RAG over PDFs (bge-m3 int8 + sqlite-vec + cpui)
 //!
 //! Usage:
-//!   pdfsearch.exe              run the PDF Search monolith (popup UI). The
-//!                             resident hotkey watcher (pdfsearch-hotkey.exe)
-//!                             spawns/shows/hides/quits this process.
+//!   pdfsearch.exe              start the resident hotkey watcher. Ctrl+Alt+P
+//!                             loads the monolith (models) and opens the popup;
+//!                             closing the popup unloads the monolith while the
+//!                             watcher stays resident. Ctrl+Alt+Shift+P exits.
 //!   pdfsearch.exe index <root> [--limit N] [--ocr auto|off|force]
 //!                             [--ocr-max-pages N] [--ocr-dpi N]
 //!                             index all PDFs under <root> using a local model
@@ -13,22 +14,20 @@
 //!                             print top-K matches for a query; --rerank
 //!                             additionally reorders candidates with the Jina
 //!                             multilingual cross-encoder (slower, more accurate)
-//!   pdfsearch.exe --probe     print a GPU/system capability report and exit
-//!                             (diagnoses instant-close popups; no window)
+//!   pdfsearch.exe --probe     print a CPU/system capability report and exit
+//!                             (no window, no model load)
 //!
 //! Environment:
 //!   PDFSEARCH_MODEL_DIR         path to bge-m3-int8 model folder
 //!   PDFSEARCH_DB                path to SQLite database file
-//!   PDFSEARCH_SHOW_ON_START     1 = open the popup visible on startup (set by
-//!                               the watcher when it spawns this process)
-//!   PDFSEARCH_BACKEND          dx12 | warp | gl — force a GPU backend (the
-//!                               watcher auto-selects one when unset)
-//!   PDFSEARCH_PROBE_SUMMARY    watcher-supplied probe summary (logged at
-//!                               monolith start so instant exits leave evidence)
+//!   PDFSEARCH_SHOW_ON_START     1 = start one popup session on launch (used by
+//!                               the e2e/visual checks; not needed normally)
 
 use std::path::PathBuf;
 
-use pdfsearch_rs::{config, encoder, indexer, ocr, popup, probe, rerank, search, warn};
+mod crash;
+
+use pdfsearch_rs::{config, encoder, indexer, ocr, popup, probe, rerank, search, warn, watcher};
 
 fn print_usage() {
     eprintln!(
@@ -112,7 +111,7 @@ fn cmd_index(args: &[String]) -> anyhow::Result<()> {
         &root,
         &db,
         limit,
-        Some(&|i, u, f, s, _n, _m, _o, line| {
+        Some(&|i, u, f, s, _n, _o, line| {
             eprintln!(
                 "[{i} new / {u} cached / {f} failed / {s} scanned] \
                  {line}"
@@ -130,9 +129,6 @@ fn cmd_index(args: &[String]) -> anyhow::Result<()> {
             ", {} OCR pages / {} chars",
             stats.ocr_pages, stats.ocr_chars
         ));
-    }
-    if stats.mchunks > 0 {
-        summary.push_str(&format!(", {} mini-chunks", stats.mchunks));
     }
     println!("{summary}");
     Ok(())
@@ -218,48 +214,45 @@ fn install_panic_hook() {
     }));
 }
 
-/// `pdfsearch.exe --probe [--verbose]`: print what GPU backends the host
-/// supports, then exit. Runs no model loading and opens no window — safe on
-/// any machine. `--verbose` adds per-step HRESULT diagnostics.
+/// `pdfsearch.exe --probe`: print host facts, then exit. No model load, no
+/// window, no GPU probing — the UI renders on the CPU.
 fn cmd_probe(args: &[String]) -> anyhow::Result<()> {
-    let verbose = args.iter().any(|a| a == "--verbose");
     let (report, detail) = probe::detect_with_log();
     print!("{}", probe::report_text(&report));
-    if verbose {
+    if args.iter().any(|a| a == "--verbose") {
         for line in &detail {
             println!("  {line}");
         }
     }
-    match probe::recommended_backend(&report) {
-        Some(b) => println!("recommended backend: {}", b.as_str()),
-        None => println!("recommended backend: none (UI may need a GPU driver)"),
-    }
     Ok(())
 }
 
-fn run_monolith() -> anyhow::Result<()> {
-    // Unified session log: truncate + header once per monolith start.
+fn run_app() -> anyhow::Result<()> {
+    // Unified session log: truncate + header once per process start.
     warn::init_session_log();
-    // Persist the watcher's pre-spawn probe and any backend override so the
-    // log tells the full story even when the GUI dies instantly.
-    if let Ok(summary) = std::env::var("PDFSEARCH_PROBE_SUMMARY") {
-        if !summary.is_empty() {
-            warn::append_error_log(&format!("watcher probe: {summary}"));
-        }
+    // Host facts + third-party module / kernel-driver census. This leaves
+    // evidence in pdfsearch.log for Defender/SmartScreen troubleshooting.
+    for line in probe::detect_with_log().1 {
+        warn::append_error_log(&format!("probe: {line}"));
     }
-    if let Ok(backend) = std::env::var("PDFSEARCH_BACKEND") {
-        if !backend.is_empty() {
-            warn::append_error_log(&format!("gpu: backend chosen by watcher/env: {backend}"));
-        }
+    for m in probe::loaded_nonmicrosoft_modules() {
+        warn::append_error_log(&format!("module: {m}"));
     }
+    for d in probe::loaded_kernel_drivers() {
+        warn::append_error_log(&format!("driver: {d}"));
+    }
+    // A directly launched watcher is a GUI app; CLI modes keep their console.
+    watcher::hide_console();
     popup::run_popup()
 }
 
 fn main() -> anyhow::Result<()> {
+    // First-chance native-crash logger must be installed before anything else.
+    crash::install();
     install_panic_hook();
     let args: Vec<String> = std::env::args().skip(1).collect();
     match args.first().map(|s| s.as_str()) {
-        None => run_monolith(),
+        None => run_app(),
         Some("index") => cmd_index(&args[1..]),
         Some("search") => cmd_search(&args[1..]),
         Some("--probe") => cmd_probe(&args[1..]),
